@@ -1,0 +1,236 @@
+"""Violations (المخالفات): the Keeta 'Violation Centre' export, added day by day. Kept apart from the courier / company data.
+
+A violation is identified by its Violation ID. Uploading again updates it (the appeal result changes later), it never duplicates.
+The courier's full name and city come from the courier files already uploaded (matched by Courier ID).
+"""
+import json
+import pickle
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parent.parent
+STORE = ROOT / "violations_data.pkl"
+AR_FILE = ROOT / "violation_ar.json"
+UNKNOWN = "Unknown · غير معروف"
+
+COLS = {"Date": "date", "Time": "time", "Courier name": "name_file", "Courier ID": "courier_id", "Violation type": "vtype", "Violation status": "status",
+        "Appeal status": "appeal", "Violation ID": "violation_id", "Task ID": "task_id", "Vehicle type": "vehicle", "Settlement mode": "settlement"}
+
+AR_TYPES = {
+    "order slightly late": "تأخير بسيط في الطلب",
+    "order severely late": "تأخير شديد في الطلب",
+    "vehicle check failed": "فشل فحص المركبة",
+    "off the delivery route": "الخروج عن مسار التوصيل",
+    "poor service attitude": "سوء سلوك الخدمة",
+    "tapped “dropped off” too early": "الضغط على «تم التسليم» مبكراً",
+    "off-route violation (after pickup, before delivery)": "الخروج عن المسار (بعد الاستلام وقبل التسليم)",
+    "off-route violation (after order acceptance, before arrival at store)": "الخروج عن المسار (بعد قبول الطلب وقبل الوصول للمتجر)",
+    "arrived late at merchant": "الوصول متأخراً للمتجر",
+    "drop-off in advance": "تسجيل التسليم قبل الوصول",
+    "incorrect arrival location": "موقع وصول غير صحيح",
+    "incorrect pickup location": "موقع استلام غير صحيح",
+    "failure to complete identity verification in time": "عدم إتمام التحقق من الهوية في الوقت",
+    "auto-accept not confirmed": "عدم تأكيد القبول التلقائي",
+    "wrong items (full refund)": "أصناف خاطئة (استرداد كامل)",
+    "items not received (full refund)": "أصناف لم تُستلم (استرداد كامل)",
+    "order spilled (full refund)": "انسكاب الطلب (استرداد كامل)",
+    "delayed tapping “drop off”": "التأخر في الضغط على «تم التسليم»",
+    "unusual stop": "توقف غير اعتيادي",
+    "order cancelled due to delay": "إلغاء الطلب بسبب التأخير",
+    "order cancelled by cs": "إلغاء الطلب من خدمة العملاء",
+    "task order cancelled": "إلغاء الطلب",
+    "failed to meet tga regulations": "عدم الالتزام بلوائح هيئة النقل (TGA)",
+    "courier unable to continue with delivery": "المندوب غير قادر على إكمال التوصيل",
+    "order taken by another courier": "الطلب أخذه مندوب آخر",
+}
+AR_STATUS = {"established": "مثبتة", "voided": "ملغاة"}
+AR_APPEAL = {"approved": "الاعتراض مقبول", "rejected": "الاعتراض مرفوض", "processing": "الاعتراض قيد المراجعة", "none": "بدون اعتراض (لم يُقدَّم أو لا يمكن الاعتراض)"}
+BEHAVIOUR = {"all": "Appealed all · اعترض على الكل", "some": "Appealed some · اعترض على بعضها", "never": "Never appealed · ما اعترضش"}
+
+
+def bi(en, ar):
+    return f"{en} / {ar}"
+
+
+# ---------------------------------------------------------------- parsing
+def appeal_kind(s):
+    s = str(s).lower()
+    if "approved" in s:
+        return "approved"
+    if "rejected" in s:
+        return "rejected"
+    if "process" in s or "review" in s or "pending" in s:
+        return "processing"
+    return "none"
+
+
+def parse_file(file, filename=""):
+    """-> {'df', 'exported', 'shown', 'from', 'to'}"""
+    import openpyxl
+    wb = openpyxl.load_workbook(file, data_only=True)
+    ws = next((w for w in wb.worksheets if w.title.strip().lower() == "violations"), None)
+    if ws is None:
+        raise ValueError("The workbook has no 'Violations' sheet. Export it from the Violation Centre report.")
+    head = {str(c.value).strip(): c.column for c in ws[1] if c.value is not None}
+    # Two layouts are accepted: the old export ("Date" + "Time") and the one-click export ("Violation time" = date and time together).
+    combined = "Date" not in head and "Violation time" in head
+    miss = [h for h in ("Courier ID", "Violation type", "Violation ID") if h not in head]
+    if "Date" not in head and not combined:
+        miss.insert(0, "Date / Violation time")
+    if miss:
+        raise ValueError("The Violations sheet is missing: " + ", ".join(miss))
+    rows = []
+    for r in range(2, ws.max_row + 1):
+        if ws.cell(r, head["Violation ID"]).value in (None, ""):
+            continue
+        rows.append({k: ws.cell(r, head[h]).value if h in head else None for h, k in COLS.items()})
+        if combined:
+            when = pd.to_datetime(ws.cell(r, head["Violation time"]).value, errors="coerce")
+            rows[-1]["date"] = when
+            rows[-1]["time"] = "" if pd.isna(when) else when.strftime("%H:%M:%S")
+    if not rows:
+        raise ValueError("The Violations sheet has no violations.")
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+    if df["date"].isna().any():
+        raise ValueError(f"{int(df['date'].isna().sum())} violation(s) have no readable date.")
+    df["time"] = df["time"].astype(str).str[:8].replace({"None": ""})
+    for c in ("courier_id", "violation_id", "task_id"):
+        df[c] = df[c].astype(str).str.strip().replace({"None": ""})
+    for c in ("name_file", "vtype", "status", "appeal", "vehicle", "settlement"):
+        df[c] = df[c].astype(str).str.strip().replace({"None": ""})
+    df = df.drop_duplicates("violation_id", keep="last")
+    info = {}
+    info_ws = next((w for w in wb.worksheets if w.title.strip().lower() == "info"), None)
+    if info_ws is not None:
+        for r in info_ws.iter_rows(min_row=2, values_only=True):
+            if r and r[0] is not None:
+                info[str(r[0]).strip().lower()] = r[1]
+    num = lambda v: int(v) if isinstance(v, (int, float)) else None
+    return {"df": df, "exported": num(info.get("violations exported")) or len(df), "shown": num(info.get("total shown on the page")),
+            "from": df["date"].min(), "to": df["date"].max(), "file": filename}
+
+
+# ---------------------------------------------------------------- storage
+def load():
+    try:
+        return pickle.loads(STORE.read_bytes())
+    except Exception:
+        return pd.DataFrame(columns=list(COLS.values()))
+
+
+def _persist(df):
+    blob = pickle.dumps(df, protocol=4)
+    STORE.write_bytes(blob)
+    try:
+        from . import backup
+        if backup.enabled():
+            backup.push_blob("violations/violations.bin", blob)
+    except Exception:
+        pass
+
+
+def add(new):
+    """Upsert by Violation ID. Returns (added, updated)."""
+    old = load()
+    have = set(old["violation_id"]) if len(old) else set()
+    added = int((~new["violation_id"].isin(have)).sum())
+    updated = len(new) - added
+    allv = pd.concat([old, new], ignore_index=True).drop_duplicates("violation_id", keep="last").sort_values(["date", "time"], ascending=False)
+    _persist(allv.reset_index(drop=True))
+    st.cache_data.clear()
+    return added, updated
+
+
+def delete_all():
+    _persist(pd.DataFrame(columns=list(COLS.values())))
+    st.cache_data.clear()
+
+
+def restore_if_needed():
+    if STORE.exists():
+        return False
+    try:
+        from . import backup
+        if backup.enabled():
+            raw = backup.get_blob("violations/violations.bin")
+            if raw:
+                STORE.write_bytes(raw)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+# ---------------------------------------------------------------- Arabic names (editable)
+def ar_overrides():
+    try:
+        return json.loads(AR_FILE.read_text())
+    except Exception:
+        return {}
+
+
+def save_ar(d):
+    AR_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=1))
+    try:
+        from . import backup
+        backup.push_text("violation_ar.json", AR_FILE.read_text())
+    except Exception:
+        pass
+
+
+def type_ar(t):
+    k = str(t).strip().lower()
+    return ar_overrides().get(t) or AR_TYPES.get(k, "")
+
+
+def type_label(t):
+    a = type_ar(t)
+    return f"{t} · {a}" if a else str(t)
+
+
+def status_label(s):
+    a = AR_STATUS.get(str(s).strip().lower(), "")
+    return f"{s} · {a}" if a else str(s)
+
+
+def appeal_label(s):
+    k = appeal_kind(s)
+    return f"{s} · {AR_APPEAL[k]}" if k != "none" else f"No appeal · {AR_APPEAL['none']}"
+
+
+# ---------------------------------------------------------------- full name + city from the courier files, by Courier ID
+@st.cache_data(ttl=600, show_spinner=False)
+def directory():
+    """courier_id -> (full name, city) from the uploaded courier data (latest row of each courier)."""
+    from . import ui
+    m = ui.meta()
+    if m.empty:
+        return pd.DataFrame(columns=["courier_id", "full_name", "city"])
+    frames = []
+    for plat, g in m.groupby("platform"):
+        d1, d2 = pd.to_datetime(g["dmin"]).min().date(), pd.to_datetime(g["dmax"]).max().date()
+        x = ui._load("courier", plat, tuple(sorted(g["city"].unique())), d1, d2)
+        if not x.empty:
+            frames.append(x)
+    if not frames:
+        return pd.DataFrame(columns=["courier_id", "full_name", "city"])
+    d = ui.merge_ids(pd.concat(frames, ignore_index=True))
+    d = d.sort_values("date", kind="stable").drop_duplicates("courier_id", keep="last")
+    name = (d["first_name"].fillna("").astype(str) + " " + d["last_name"].fillna("").astype(str)).str.split().str.join(" ")
+    return pd.DataFrame({"courier_id": d["courier_id"].astype(str).values, "full_name": name.values, "city": d["city"].values})
+
+
+def enriched():
+    """All violations + full name + city. Unknown ID -> name from the file, city 'Unknown'."""
+    v = load()
+    if v.empty:
+        return v
+    v = v.merge(directory(), on="courier_id", how="left")
+    v["full_name"] = v["full_name"].where(v["full_name"].notna() & (v["full_name"] != ""), v["name_file"])
+    v["city"] = v["city"].fillna(UNKNOWN)
+    v["kind"] = v["appeal"].map(appeal_kind)
+    return v
