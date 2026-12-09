@@ -30,6 +30,13 @@ if backup.enabled() and not st.session_state.get("_restore_tried"):
             st.cache_data.clear()
     except Exception:
         pass
+if not st.session_state.get("_viol_restore_tried"):   # the violations are kept apart from the courier data: restore them too
+    st.session_state["_viol_restore_tried"] = True
+    try:
+        from core import violations as _V
+        _V.restore_if_needed()
+    except Exception:
+        pass
 I.load_rules()
 
 # optional viewer password (APP_PASSWORD in Streamlit secrets)
@@ -48,7 +55,7 @@ if pwd and not st.session_state.get("auth"):
             st.error("Wrong password")
     st.stop()
 
-admin = ui.is_admin()          # managers never see Upload; admin opens the app with ?admin=1
+admin = ui.is_admin()                               # managers never see Upload; admin opens the app with ?admin=1
 filters = ui.render_filters()
 
 
@@ -66,7 +73,8 @@ _SPECS = [("actions", "Action Center", ":material/crisis_alert:", "actions"), ("
           ("orders", "Orders", ":material/inventory_2:", "orders"), ("pace", "Monthly Pace", ":material/speed:", "pace"),
           ("cities", "Cities", ":material/location_city:", "cities"), ("overview", "Daily Report", ":material/bar_chart:", "daily"),
           ("couriers", "Couriers", ":material/two_wheeler:", "couriers"), ("curve", "Courier Drill-down", ":material/person_search:", "curve"),
-          ("shifts", "Shifts & Hours", ":material/schedule:", "shifts"), ("cancels", "Cancellations", ":material/cancel:", "cancels")]
+          ("shifts", "Shifts & Hours", ":material/schedule:", "shifts"), ("cancels", "Cancellations", ":material/cancel:", "cancels"),
+          ("violations_page", "Violations · المخالفات", ":material/report:", "violations")]
 SPECS = []
 for mod, title, icon, url in _SPECS:
     m = _mod(mod)
@@ -82,7 +90,8 @@ if SPECS and not upload_first:
 pages = [st.Page(fn if filters else _nodata, title=t, icon=i, url_path=u, default=d) for fn, t, i, u, d in SPECS]
 if admin:
     for mod, title, icon, url in [("rules", "Rules (admin)", ":material/tune:", "rules"), ("pagesadmin", "Pages (admin)", ":material/visibility:", "pagesadmin"),
-                                  ("citymgr", "Cities (admin)", ":material/edit_location:", "citymgr")]:
+                                  ("citymgr", "Cities (admin)", ":material/edit_location:", "citymgr"),
+                                  ("violupload", "Add violations (admin)", ":material/playlist_add:", "violupload")]:
         m = _mod(mod)
         if m is not None:
             pages.append(st.Page(m.render, title=title, icon=icon, url_path=url))
