@@ -117,9 +117,12 @@ def parse_file(file, filename=""):
 # ---------------------------------------------------------------- storage
 def load():
     try:
-        return pickle.loads(STORE.read_bytes())
+        df = pickle.loads(STORE.read_bytes())
     except Exception:
         return pd.DataFrame(columns=list(COLS.values()))
+    if len(df):                                    # always real dates, whatever was stored
+        df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.normalize()
+    return df
 
 
 BACKUP_PATH = "violations/violations.bin"      # in the private data repo, next to data/ and config/
@@ -165,7 +168,7 @@ def add(new):
     have = set(old["violation_id"]) if len(old) else set()
     added = int((~new["violation_id"].isin(have)).sum())
     updated = len(new) - added
-    allv = pd.concat([old, new], ignore_index=True).drop_duplicates("violation_id", keep="last").sort_values(["date", "time"], ascending=False)
+    allv = (pd.concat([old, new], ignore_index=True) if len(old) else new.copy()).drop_duplicates("violation_id", keep="last").sort_values(["date", "time"], ascending=False)
     _persist(allv.reset_index(drop=True))
     st.cache_data.clear()
     return added, updated
