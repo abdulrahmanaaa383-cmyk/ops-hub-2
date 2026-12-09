@@ -30,7 +30,7 @@ def render():
     if v.empty:
         st.info("No violations uploaded yet · لا توجد مخالفات بعد. (Admin: Add violations / إضافة المخالفات)")
         return
-    allowed = ui.allowed_cities()
+    allowed = ui.allowed_cities() if hasattr(ui, "allowed_cities") else None
     if allowed:
         v = v[v["city"].str.lower().isin(allowed)]
         if v.empty:
