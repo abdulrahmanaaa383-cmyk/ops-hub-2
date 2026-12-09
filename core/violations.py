@@ -122,15 +122,41 @@ def load():
         return pd.DataFrame(columns=list(COLS.values()))
 
 
+BACKUP_PATH = "violations/violations.bin"      # in the private data repo, next to data/ and config/
+AR_BACKUP_PATH = "config/violation_ar.json"
+
+
+def _backup_put(path, blob):
+    """Save a file in the GitHub data repo (same repo as the courier data). Never raises."""
+    try:
+        from . import backup
+        if not backup.enabled():
+            return
+        if hasattr(backup, "push_blob"):
+            backup.push_blob(path, blob)
+        else:
+            sha, _ = backup._get(path)
+            backup._put(path, blob, f"violations {path}", sha)
+    except Exception:
+        pass
+
+
+def _backup_get(path):
+    try:
+        from . import backup
+        if not backup.enabled():
+            return None
+        if hasattr(backup, "get_blob"):
+            return backup.get_blob(path)
+        return backup._get(path)[1]
+    except Exception:
+        return None
+
+
 def _persist(df):
     blob = pickle.dumps(df, protocol=4)
     STORE.write_bytes(blob)
-    try:
-        from . import backup
-        if backup.enabled():
-            backup.push_blob("violations/violations.bin", blob)
-    except Exception:
-        pass
+    _backup_put(BACKUP_PATH, blob)
 
 
 def add(new):
@@ -151,35 +177,31 @@ def delete_all():
 
 
 def restore_if_needed():
+    """After a restart wiped the disk: bring the violations (and their Arabic names) back from the backup."""
+    if not AR_FILE.exists():
+        raw = _backup_get(AR_BACKUP_PATH)
+        if raw:
+            AR_FILE.write_bytes(raw)
     if STORE.exists():
         return False
-    try:
-        from . import backup
-        if backup.enabled():
-            raw = backup.get_blob("violations/violations.bin")
-            if raw:
-                STORE.write_bytes(raw)
-                return True
-    except Exception:
-        pass
+    raw = _backup_get(BACKUP_PATH)
+    if raw:
+        STORE.write_bytes(raw)
+        return True
     return False
 
 
 # ---------------------------------------------------------------- Arabic names (editable)
 def ar_overrides():
     try:
-        return json.loads(AR_FILE.read_text())
+        return json.loads(AR_FILE.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
 
 def save_ar(d):
-    AR_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=1))
-    try:
-        from . import backup
-        backup.push_text("violation_ar.json", AR_FILE.read_text())
-    except Exception:
-        pass
+    AR_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    _backup_put(AR_BACKUP_PATH, AR_FILE.read_bytes())
 
 
 def type_ar(t):
@@ -207,6 +229,14 @@ def appeal_label(s):
 def directory():
     """courier_id -> (full name, city) from the uploaded courier data (latest row of each courier)."""
     from . import ui
+    empty = pd.DataFrame(columns=["courier_id", "full_name", "city"])
+    try:
+        return _directory(ui)
+    except Exception:
+        return empty
+
+
+def _directory(ui):
     m = ui.meta()
     if m.empty:
         return pd.DataFrame(columns=["courier_id", "full_name", "city"])
@@ -220,7 +250,11 @@ def directory():
         return pd.DataFrame(columns=["courier_id", "full_name", "city"])
     d = ui.merge_ids(pd.concat(frames, ignore_index=True))
     d = d.sort_values("date", kind="stable").drop_duplicates("courier_id", keep="last")
-    name = (d["first_name"].fillna("").astype(str) + " " + d["last_name"].fillna("").astype(str)).str.split().str.join(" ")
+    part = lambda c: d[c].fillna("").astype(str) if c in d.columns else pd.Series("", index=d.index)
+    name = (part("first_name") + " " + part("last_name")).str.split().str.join(" ")
+    for c in ("name", "courier_name", "full_name"):
+        if c in d.columns:
+            name = name.where(name != "", part(c).str.strip())
     return pd.DataFrame({"courier_id": d["courier_id"].astype(str).values, "full_name": name.values, "city": d["city"].values})
 
 
