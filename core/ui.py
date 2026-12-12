@@ -20,6 +20,7 @@ CSS = """
 [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"],
 [data-testid="stSidebarCollapseButton"], [data-testid="stSidebarNav"] {display:flex !important; visibility:visible !important;}
 header[data-testid="stHeader"] {background:transparent !important;}
+.st-key-hostbadge {position:absolute !important; height:0 !important; overflow:hidden !important;}
 .block-container {padding-top: 1.2rem; max-width: 1600px;}
 .topbar {background:#14181F; color:#fff; padding:16px 24px; border-radius:8px; margin-bottom:10px; border-bottom:5px solid #FFC400;}
 .topbar .t1 {font-size:1.5rem; font-weight:800; letter-spacing:.02em;}
@@ -71,8 +72,47 @@ header[data-testid="stHeader"] {background:transparent !important;}
 
 
 
+# The two hosting icons (the "Hosted with Streamlit" badge and the app creator's avatar) sit in the page AROUND the app,
+# so the CSS above cannot reach them. This small script adds a hide rule to that outer page.
+HIDE_HOST_BADGES = """
+<script>
+(function () {
+  var css = '[class*="viewerBadge"],[class*="profileContainer"],[class*="profilePreview"],' +
+            'a[href*="share.streamlit.io/user/"],a[href="https://streamlit.io/cloud"]{display:none !important;}';
+  var w = window;
+  for (var i = 0; i < 6; i++) {
+    try {
+      var d = w.document;
+      if (d && d.head && !d.getElementById("hide-host-badges")) {
+        var s = d.createElement("style");
+        s.id = "hide-host-badges";
+        s.textContent = css;
+        d.head.appendChild(s);
+      }
+    } catch (e) {}
+    if (w === w.parent) break;
+    w = w.parent;
+  }
+})();
+</script>
+"""
+
+
+def hide_host_badges():
+    try:
+        with st.container(key="hostbadge"):
+            if hasattr(st, "iframe"):                       # newer Streamlit
+                st.iframe(HIDE_HOST_BADGES, height=1)
+            else:                                           # older Streamlit
+                import streamlit.components.v1 as components
+                components.html(HIDE_HOST_BADGES, height=0)
+    except Exception:
+        pass
+
+
 def inject_css():
     st.markdown(CSS, unsafe_allow_html=True)
+    hide_host_badges()
     st.session_state["_reg"], st.session_state["_kpi"], st.session_state["_sec"] = [], [], ""
     st.session_state["_who"], st.session_state["_whon"] = {}, []
 
