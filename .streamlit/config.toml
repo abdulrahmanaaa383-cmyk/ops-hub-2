@@ -1,0 +1,3 @@
+# Always show the dashboard in the light (white) look, whatever the visitor's browser is set to
+[theme]
+base = "light"
