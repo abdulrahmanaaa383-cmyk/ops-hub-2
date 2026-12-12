@@ -39,21 +39,7 @@ if not st.session_state.get("_viol_restore_tried"):   # the violations are kept 
         pass
 I.load_rules()
 
-# optional viewer password (APP_PASSWORD in Streamlit secrets)
-try:
-    pwd = st.secrets.get("APP_PASSWORD")
-except Exception:
-    pwd = None
-if pwd and not st.session_state.get("auth"):
-    st.title("Ops Dashboard")
-    p = st.text_input("Password", type="password")
-    if p:
-        if p == pwd:
-            st.session_state["auth"] = True
-            st.rerun()
-        else:
-            st.error("Wrong password")
-    st.stop()
+ui.login_gate("Ops Dashboard")                     # styled viewer password page (APP_PASSWORD in Streamlit secrets); asked once per device
 
 admin = ui.is_admin()                               # managers never see Upload; admin opens the app with ?admin=1
 filters = ui.render_filters()
