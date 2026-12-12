@@ -20,7 +20,7 @@ CSS = """
 [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"],
 [data-testid="stSidebarCollapseButton"], [data-testid="stSidebarNav"] {display:flex !important; visibility:visible !important;}
 header[data-testid="stHeader"] {background:transparent !important;}
-.st-key-hostbadge {position:absolute !important; height:0 !important; overflow:hidden !important;}
+.st-key-hostbadge, .st-key-authcookie {position:absolute !important; height:0 !important; overflow:hidden !important;}
 .block-container {padding-top: 1.2rem; max-width: 1600px;}
 .topbar {background:#14181F; color:#fff; padding:16px 24px; border-radius:8px; margin-bottom:10px; border-bottom:5px solid #FFC400;}
 .topbar .t1 {font-size:1.5rem; font-weight:800; letter-spacing:.02em;}
@@ -323,6 +323,82 @@ def search(df, key, cols=("Courier ID", "Name")):
 
 
 # ---------------------------------------------------------------- admin (upload is hidden from managers)
+# ---------------------------------------------------------------- viewer login (APP_PASSWORD in Streamlit secrets)
+AUTH_COOKIE = "ops_auth"
+
+LOGIN_CSS = """
+<style>
+[data-testid="stSidebar"], [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] {display:none !important;}
+.block-container {max-width:440px !important; padding-top:9vh !important;}
+.lg-card {background:#14181F; border-radius:18px 18px 0 0; padding:34px 30px 22px; text-align:center; border-top:6px solid #FFC400;}
+.lg-logo {width:84px; height:84px; margin:0 auto 16px; border-radius:22px; background:#FFC400; display:flex; align-items:center;
+          justify-content:center; font-size:44px; box-shadow:0 10px 28px rgba(255,196,0,.28);}
+.lg-t1 {color:#fff; font-size:1.55rem; font-weight:800; letter-spacing:.02em;}
+.lg-t2 {color:#C9CED6; font-size:.9rem; margin-top:6px;}
+[data-testid="stForm"] {background:#14181F; border:0 !important; border-radius:0 0 18px 18px; padding:6px 30px 30px !important; margin-top:-16px;}
+[data-testid="stForm"] input {background:#fff !important; color:#14181F !important; border-radius:10px !important; height:46px; font-size:1rem;}
+[data-testid="stForm"] [data-testid="stBaseButton-secondaryFormSubmit"], [data-testid="stForm"] [data-testid="stBaseButton-primaryFormSubmit"],
+[data-testid="stForm"] button[kind="primaryFormSubmit"], [data-testid="stForm"] button[kind="secondaryFormSubmit"]
+  {background:#FFC400 !important; color:#14181F !important; border:0 !important; border-radius:10px !important; height:46px; font-weight:800 !important; width:100%;}
+.lg-foot {text-align:center; color:#6B7280; font-size:.75rem; margin-top:14px;}
+</style>
+"""
+
+
+def _auth_token(pwd):
+    return hashlib.sha256(("ops-auth-v1:" + str(pwd)).encode("utf-8")).hexdigest()[:40]
+
+
+def _remember_login(token):
+    """Saves the login in the browser (1 year), so the password is asked only once per device."""
+    js = """<script>(function(){var c="%s=%s; path=/; max-age=31536000; SameSite=Lax";var w=window;
+for(var i=0;i<6;i++){try{w.document.cookie=c;}catch(e){} if(w===w.parent)break; w=w.parent;}})();</script>""" % (AUTH_COOKIE, token)
+    try:
+        with st.container(key="authcookie"):
+            if hasattr(st, "iframe"):
+                st.iframe(js, height=1)
+            else:
+                import streamlit.components.v1 as components
+                components.html(js, height=0)
+    except Exception:
+        pass
+
+
+def login_gate(title="Ops Dashboard"):
+    """Styled password page. No APP_PASSWORD in secrets = the dashboard is open. After one correct login the browser is remembered."""
+    try:
+        pwd = st.secrets.get("APP_PASSWORD")
+    except Exception:
+        pwd = None
+    if not pwd:
+        return
+    token = _auth_token(pwd)
+    if st.session_state.get("auth"):
+        if st.session_state.pop("_remember", False):
+            _remember_login(token)
+        return
+    try:
+        if st.context.cookies.get(AUTH_COOKIE) == token:          # this browser logged in before
+            st.session_state["auth"] = True
+            return
+    except Exception:
+        pass
+    st.markdown(LOGIN_CSS, unsafe_allow_html=True)
+    st.markdown(f'<div class="lg-card"><div class="lg-logo">🛵</div><div class="lg-t1">{html.escape(title)}</div>'
+                '<div class="lg-t2">Enter the password to open the dashboard · ادخل كلمة المرور</div></div>', unsafe_allow_html=True)
+    with st.form("login", clear_on_submit=False):
+        p = st.text_input("Password", type="password", placeholder="Password · كلمة المرور", label_visibility="collapsed")
+        ok = st.form_submit_button("Sign in · دخول", type="primary", use_container_width=True)
+    if ok:
+        if p == str(pwd):
+            st.session_state["auth"] = True
+            st.session_state["_remember"] = True
+            st.rerun()
+        st.error("Wrong password · كلمة المرور غير صحيحة")
+    st.markdown('<div class="lg-foot">You only sign in once on this device.</div>', unsafe_allow_html=True)
+    st.stop()
+
+
 def is_admin():
     """Upload page is invisible unless the URL has ?admin=1 (and ADMIN_PASSWORD matches, if set in secrets)."""
     if st.session_state.get("is_admin"):
